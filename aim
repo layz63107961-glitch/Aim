@@ -1,572 +1,630 @@
 -- ============================================================
---   CamTrack Pro - Script Roblox
+--   CamTrack Pro v2 - Script Roblox
 --   Compatible: Delta Executor | Mobile (iOS/Android)
---   Auteur: CamTrack Pro
+--   - Panel minimisable
+--   - Cercle plein écran style jeu (comme image référence)
 -- ============================================================
 
--- SERVICES
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local UserInputService  = game:GetService("UserInputService")
-local TweenService      = game:GetService("TweenService")
-local Camera            = workspace.CurrentCamera
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local Camera           = workspace.CurrentCamera
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
 
 -- ============================================================
--- NETTOYAGE (si re-exécuté)
+-- NETTOYAGE
 -- ============================================================
-if _G.CamTrackPro then
-    _G.CamTrackPro:Destroy()
-    _G.CamTrackPro = nil
-end
-if _G.CamTrackConnection then
-    _G.CamTrackConnection:Disconnect()
-    _G.CamTrackConnection = nil
-end
-if _G.CamTrackBillboards then
-    for _, bb in pairs(_G.CamTrackBillboards) do
-        if bb and bb.Parent then bb:Destroy() end
-    end
-    _G.CamTrackBillboards = {}
+if _G.CamTrackPro      then _G.CamTrackPro:Destroy();           _G.CamTrackPro = nil      end
+if _G.CamTrackConn     then _G.CamTrackConn:Disconnect();       _G.CamTrackConn = nil     end
+if _G.CamTrackZone     then _G.CamTrackZone:Destroy();          _G.CamTrackZone = nil     end
+if _G.CamTrackBBs      then
+    for _, v in pairs(_G.CamTrackBBs) do if v and v.Parent then v:Destroy() end end
+    _G.CamTrackBBs = {}
 end
 
 -- ============================================================
 -- CONFIG
 -- ============================================================
 local CFG = {
-    -- Zone circle (studs depuis le centre de l'écran, en world)
-    ZONE_RADIUS     = 15,       -- rayon en studs
-    ZONE_COLOR      = Color3.fromRGB(255, 107, 0),
-    LOCK_COLOR      = Color3.fromRGB(0, 212, 255),
-    BOX_COLOR       = Color3.fromRGB(0, 255, 136),
-
-    -- Camera smooth (0 = instant, 1 = jamais)
-    CAM_SMOOTH      = 0.12,
-
-    -- Offset caméra derrière le joueur locké
-    CAM_DISTANCE    = 18,
-    CAM_HEIGHT      = 6,
-
-    -- UI
-    UI_SCALE        = 1.0,      -- augmente si écran petit
-    PANEL_COLOR     = Color3.fromRGB(10, 16, 24),
-    ACCENT          = Color3.fromRGB(0, 212, 255),
+    LOCK_COLOR  = Color3.fromRGB(0, 212, 255),
+    ZONE_COLOR  = Color3.fromRGB(0, 180, 255),   -- bleu comme l'image
+    BOX_COLOR   = Color3.fromRGB(0, 255, 136),
+    CAM_SMOOTH  = 0.10,
+    CAM_DIST    = 18,
+    CAM_HEIGHT  = 6,
+    ZONE_RADIUS = 14,   -- studs world space
 }
 
--- ============================================================
--- ÉTAT
--- ============================================================
 local State = {
-    lockMode   = false,
-    zoneMode   = false,
-    boxMode    = false,
-    target     = nil,   -- Player locké
-    zoneTarget = nil,   -- Player détecté dans la zone
+    lockMode  = false,
+    zoneMode  = false,
+    boxMode   = false,
+    minimized = false,
+    target    = nil,
+    zoneTgt   = nil,
 }
 
-local billboards = {}   -- BillboardGui par joueur
-_G.CamTrackBillboards = billboards
+local billboards = {}
+_G.CamTrackBBs = billboards
 
 -- ============================================================
--- UTILITAIRES
+-- HELPERS
 -- ============================================================
-local function getRootPart(player)
-    local char = player.Character
-    if not char then return nil end
-    return char:FindFirstChild("HumanoidRootPart")
-        or char:FindFirstChild("Torso")
-        or char.PrimaryPart
+local function getRoot(p)
+    local c = p.Character
+    return c and (c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart)
 end
-
-local function getHeadPart(player)
-    local char = player.Character
-    if not char then return nil end
-    return char:FindFirstChild("Head")
+local function getHead(p)
+    local c = p.Character
+    return c and c:FindFirstChild("Head")
 end
-
-local function isAlive(player)
-    local char = player.Character
-    if not char then return false end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    return hum and hum.Health > 0
+local function alive(p)
+    local c = p.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    return h and h.Health > 0
 end
 
 -- ============================================================
--- GUI PRINCIPALE
+-- SCREEN GUI
 -- ============================================================
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name            = "CamTrackPro"
-ScreenGui.ResetOnSpawn    = false
-ScreenGui.ZIndexBehavior  = Enum.ZIndexBehavior.Sibling
-ScreenGui.DisplayOrder    = 99
-ScreenGui.IgnoreGuiInset  = true
-ScreenGui.Parent          = PlayerGui
-_G.CamTrackPro = ScreenGui
+local Gui = Instance.new("ScreenGui")
+Gui.Name           = "CamTrackPro"
+Gui.ResetOnSpawn   = false
+Gui.IgnoreGuiInset = true
+Gui.DisplayOrder   = 100
+Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+Gui.Parent         = PlayerGui
+_G.CamTrackPro = Gui
 
 -- ============================================================
--- PANEL PRINCIPAL (draggable, coin haut-gauche)
+-- CERCLE PLEIN ÉCRAN (ImageLabel avec cercle SVG-like)
+-- Visible seulement quand zoneMode actif
 -- ============================================================
+local CircleFrame = Instance.new("Frame")
+CircleFrame.Name                 = "ZoneCircle"
+CircleFrame.Size                 = UDim2.new(0, 0, 0, 0)   -- géré par code
+CircleFrame.AnchorPoint          = Vector2.new(0.5, 0.5)
+CircleFrame.Position             = UDim2.new(0.5, 0, 0.5, 0)
+CircleFrame.BackgroundTransparency = 1
+CircleFrame.Visible              = false
+CircleFrame.ZIndex               = 1
+CircleFrame.Parent               = Gui
+
+-- Le cercle lui-même via UIStroke + UICorner sur un frame rond
+local CircleInner = Instance.new("Frame")
+CircleInner.Name                 = "Ring"
+CircleInner.AnchorPoint          = Vector2.new(0.5, 0.5)
+CircleInner.Position             = UDim2.new(0.5, 0, 0.5, 0)
+CircleInner.BackgroundTransparency = 1
+CircleInner.BorderSizePixel      = 0
+CircleInner.ZIndex               = 1
+CircleInner.Parent               = CircleFrame
+
+local RingCorner = Instance.new("UICorner")
+RingCorner.CornerRadius = UDim.new(1, 0)
+RingCorner.Parent       = CircleInner
+
+local RingStroke = Instance.new("UIStroke")
+RingStroke.Color       = CFG.ZONE_COLOR
+RingStroke.Thickness   = 3
+RingStroke.Transparency = 0.1
+RingStroke.Parent      = CircleInner
+
+-- Petit point central (croix)
+local CenterDot = Instance.new("Frame")
+CenterDot.Size            = UDim2.new(0, 10, 0, 10)
+CenterDot.AnchorPoint     = Vector2.new(0.5, 0.5)
+CenterDot.Position        = UDim2.new(0.5, 0, 0.5, 0)
+CenterDot.BackgroundColor3 = CFG.ZONE_COLOR
+CenterDot.BorderSizePixel = 0
+CenterDot.ZIndex          = 2
+CenterDot.Parent          = CircleFrame
+
+local CDCorner = Instance.new("UICorner")
+CDCorner.CornerRadius = UDim.new(1, 0)
+CDCorner.Parent       = CenterDot
+
+-- Lignes croix horizontale/verticale (petites)
+local function makeLine(isHoriz)
+    local l = Instance.new("Frame")
+    l.AnchorPoint     = Vector2.new(0.5, 0.5)
+    l.Position        = UDim2.new(0.5, 0, 0.5, 0)
+    l.Size            = isHoriz and UDim2.new(0, 20, 0, 1.5) or UDim2.new(0, 1.5, 0, 20)
+    l.BackgroundColor3 = CFG.ZONE_COLOR
+    l.BorderSizePixel = 0
+    l.ZIndex          = 2
+    l.Parent          = CircleFrame
+    return l
+end
+makeLine(true); makeLine(false)
+
+-- Fonction pour ajuster la taille du cercle selon l'écran
+local function updateCircleSize()
+    local vp = Camera.ViewportSize
+    -- Cercle = ~85% de la plus petite dimension (comme l'image)
+    local diameter = math.min(vp.X, vp.Y) * 0.88
+    CircleFrame.Size  = UDim2.new(0, diameter, 0, diameter)
+    CircleInner.Size  = UDim2.new(0, diameter, 0, diameter)
+end
+updateCircleSize()
+
+-- ============================================================
+-- PANEL PRINCIPAL
+-- ============================================================
+local PANEL_W  = 210
+local PANEL_H  = 210
+local HEADER_H = 32
+
 local Panel = Instance.new("Frame")
-Panel.Name            = "Panel"
-Panel.Size            = UDim2.new(0, 220, 0, 210)
-Panel.Position        = UDim2.new(0, 12, 0, 80)
-Panel.BackgroundColor3 = CFG.PANEL_COLOR
-Panel.BorderSizePixel = 0
-Panel.Active          = true
-Panel.Draggable       = true    -- draggable natif Roblox
-Panel.Parent          = ScreenGui
+Panel.Name               = "Panel"
+Panel.Size               = UDim2.new(0, PANEL_W, 0, PANEL_H)
+Panel.Position           = UDim2.new(0, 10, 0, 70)
+Panel.BackgroundColor3   = Color3.fromRGB(8, 13, 20)
+Panel.BorderSizePixel    = 0
+Panel.Active             = true
+Panel.Draggable          = true
+Panel.ZIndex             = 10
+Panel.Parent             = Gui
 
--- Coin bleu en haut
-local TopBar = Instance.new("Frame")
-TopBar.Size            = UDim2.new(1, 0, 0, 28)
-TopBar.BackgroundColor3 = Color3.fromRGB(0, 28, 42)
-TopBar.BorderSizePixel = 0
-TopBar.Parent          = Panel
+local PCorner = Instance.new("UICorner")
+PCorner.CornerRadius = UDim.new(0, 7)
+PCorner.Parent       = Panel
 
-local Title = Instance.new("TextLabel")
-Title.Size              = UDim2.new(1, -8, 1, 0)
-Title.Position          = UDim2.new(0, 8, 0, 0)
-Title.BackgroundTransparency = 1
-Title.Text              = "📷  CAMTRACK PRO"
-Title.TextColor3        = CFG.ACCENT
-Title.TextSize          = 13
-Title.Font              = Enum.Font.GothamBold
-Title.TextXAlignment    = Enum.TextXAlignment.Left
-Title.Parent            = TopBar
+local PStroke = Instance.new("UIStroke")
+PStroke.Color       = Color3.fromRGB(20, 35, 55)
+PStroke.Thickness   = 1
+PStroke.Parent      = Panel
 
--- Bordure accent gauche
-local AccentBar = Instance.new("Frame")
-AccentBar.Size             = UDim2.new(0, 3, 1, 0)
-AccentBar.BackgroundColor3 = CFG.ACCENT
-AccentBar.BorderSizePixel  = 0
-AccentBar.Parent           = Panel
+-- HEADER
+local Header = Instance.new("Frame")
+Header.Size            = UDim2.new(1, 0, 0, HEADER_H)
+Header.BackgroundColor3 = Color3.fromRGB(0, 22, 38)
+Header.BorderSizePixel = 0
+Header.ZIndex          = 11
+Header.Parent          = Panel
 
--- Coins arrondis
-local Corner = Instance.new("UICorner")
-Corner.CornerRadius = UDim.new(0, 6)
-Corner.Parent       = Panel
+local HCorner = Instance.new("UICorner")
+HCorner.CornerRadius = UDim.new(0, 7)
+HCorner.Parent       = Header
 
-local Corner2 = Instance.new("UICorner")
-Corner2.CornerRadius = UDim.new(0, 4)
-Corner2.Parent       = TopBar
+-- Fix coin bas du header (carré)
+local HFix = Instance.new("Frame")
+HFix.Size             = UDim2.new(1, 0, 0, 8)
+HFix.Position         = UDim2.new(0, 0, 1, -8)
+HFix.BackgroundColor3 = Color3.fromRGB(0, 22, 38)
+HFix.BorderSizePixel  = 0
+HFix.ZIndex           = 11
+HFix.Parent           = Header
+
+-- Titre
+local TitleLbl = Instance.new("TextLabel")
+TitleLbl.Size              = UDim2.new(1, -40, 1, 0)
+TitleLbl.Position          = UDim2.new(0, 10, 0, 0)
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Text              = "📷  CAMTRACK PRO"
+TitleLbl.TextColor3        = Color3.fromRGB(0, 212, 255)
+TitleLbl.TextSize          = 13
+TitleLbl.Font              = Enum.Font.GothamBold
+TitleLbl.TextXAlignment    = Enum.TextXAlignment.Left
+TitleLbl.ZIndex            = 12
+TitleLbl.Parent            = Header
+
+-- Bouton MINIMIZE  ˄ / ˅
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size              = UDim2.new(0, 30, 0, 26)
+MinBtn.Position          = UDim2.new(1, -33, 0, 3)
+MinBtn.BackgroundColor3  = Color3.fromRGB(0, 40, 60)
+MinBtn.BorderSizePixel   = 0
+MinBtn.Text              = "−"
+MinBtn.TextColor3        = Color3.fromRGB(0, 212, 255)
+MinBtn.TextSize          = 16
+MinBtn.Font              = Enum.Font.GothamBold
+MinBtn.ZIndex            = 13
+MinBtn.AutoButtonColor   = false
+MinBtn.Parent            = Header
+
+local MCorner = Instance.new("UICorner")
+MCorner.CornerRadius = UDim.new(0, 4)
+MCorner.Parent       = MinBtn
+
+-- BODY (contenu sous le header)
+local Body = Instance.new("Frame")
+Body.Name              = "Body"
+Body.Size              = UDim2.new(1, 0, 1, -HEADER_H)
+Body.Position          = UDim2.new(0, 0, 0, HEADER_H)
+Body.BackgroundTransparency = 1
+Body.ZIndex            = 10
+Body.Parent            = Panel
 
 -- ============================================================
--- FONCTION : créer un bouton
+-- BOUTONS dans le Body
 -- ============================================================
-local function makeButton(icon, label, sublabel, color, yPos)
+local function makeBtn(icon, label, sub, color, yPos)
     local Btn = Instance.new("TextButton")
-    Btn.Size               = UDim2.new(1, -16, 0, 48)
-    Btn.Position           = UDim2.new(0, 8, 0, yPos)
-    Btn.BackgroundColor3   = Color3.fromRGB(16, 24, 36)
-    Btn.BorderSizePixel    = 0
-    Btn.Text               = ""
-    Btn.AutoButtonColor    = false
-    Btn.Parent             = Panel
+    Btn.Size             = UDim2.new(1, -14, 0, 46)
+    Btn.Position         = UDim2.new(0, 7, 0, yPos)
+    Btn.BackgroundColor3 = Color3.fromRGB(14, 22, 34)
+    Btn.BorderSizePixel  = 0
+    Btn.Text             = ""
+    Btn.AutoButtonColor  = false
+    Btn.ZIndex           = 11
+    Btn.Parent           = Body
 
-    local BCorner = Instance.new("UICorner")
-    BCorner.CornerRadius = UDim.new(0, 5)
-    BCorner.Parent       = Btn
+    local C = Instance.new("UICorner")
+    C.CornerRadius = UDim.new(0, 5); C.Parent = Btn
 
-    -- Bordure gauche colorée
-    local BLeft = Instance.new("Frame")
-    BLeft.Size             = UDim2.new(0, 3, 1, 0)
-    BLeft.BackgroundColor3 = color
-    BLeft.BorderSizePixel  = 0
-    BLeft.Parent           = Btn
+    local Left = Instance.new("Frame")
+    Left.Size             = UDim2.new(0, 3, 1, 0)
+    Left.BackgroundColor3 = color
+    Left.BorderSizePixel  = 0
+    Left.ZIndex           = 12
+    Left.Parent           = Btn
 
-    -- Icone
-    local BIcon = Instance.new("TextLabel")
-    BIcon.Size             = UDim2.new(0, 30, 1, 0)
-    BIcon.Position         = UDim2.new(0, 8, 0, 0)
-    BIcon.BackgroundTransparency = 1
-    BIcon.Text             = icon
-    BIcon.TextSize         = 20
-    BIcon.Font             = Enum.Font.GothamBold
-    BIcon.TextColor3       = color
-    BIcon.Parent           = Btn
+    local Ico = Instance.new("TextLabel")
+    Ico.Size             = UDim2.new(0, 28, 1, 0)
+    Ico.Position         = UDim2.new(0, 7, 0, 0)
+    Ico.BackgroundTransparency = 1
+    Ico.Text             = icon
+    Ico.TextSize         = 18
+    Ico.Font             = Enum.Font.GothamBold
+    Ico.TextColor3       = color
+    Ico.ZIndex           = 12
+    Ico.Parent           = Btn
 
-    -- Label
-    local BLabel = Instance.new("TextLabel")
-    BLabel.Size            = UDim2.new(1, -80, 0, 22)
-    BLabel.Position        = UDim2.new(0, 42, 0, 6)
-    BLabel.BackgroundTransparency = 1
-    BLabel.Text            = label
-    BLabel.TextColor3      = Color3.fromRGB(200, 220, 235)
-    BLabel.TextSize        = 13
-    BLabel.Font            = Enum.Font.GothamBold
-    BLabel.TextXAlignment  = Enum.TextXAlignment.Left
-    BLabel.Parent          = Btn
+    local Lbl = Instance.new("TextLabel")
+    Lbl.Size             = UDim2.new(1, -70, 0, 20)
+    Lbl.Position         = UDim2.new(0, 40, 0, 5)
+    Lbl.BackgroundTransparency = 1
+    Lbl.Text             = label
+    Lbl.TextColor3       = Color3.fromRGB(200, 220, 235)
+    Lbl.TextSize         = 12
+    Lbl.Font             = Enum.Font.GothamBold
+    Lbl.TextXAlignment   = Enum.TextXAlignment.Left
+    Lbl.ZIndex           = 12
+    Lbl.Parent           = Btn
 
-    -- Sublabel
-    local BSub = Instance.new("TextLabel")
-    BSub.Size              = UDim2.new(1, -80, 0, 16)
-    BSub.Position          = UDim2.new(0, 42, 0, 26)
-    BSub.BackgroundTransparency = 1
-    BSub.Text              = sublabel
-    BSub.TextColor3        = Color3.fromRGB(60, 90, 110)
-    BSub.TextSize          = 10
-    BSub.Font              = Enum.Font.Gotham
-    BSub.TextXAlignment    = Enum.TextXAlignment.Left
-    BSub.Parent            = Btn
+    local Sub = Instance.new("TextLabel")
+    Sub.Size             = UDim2.new(1, -70, 0, 14)
+    Sub.Position         = UDim2.new(0, 40, 0, 24)
+    Sub.BackgroundTransparency = 1
+    Sub.Text             = sub
+    Sub.TextColor3       = Color3.fromRGB(50, 80, 100)
+    Sub.TextSize         = 9
+    Sub.Font             = Enum.Font.Gotham
+    Sub.TextXAlignment   = Enum.TextXAlignment.Left
+    Sub.ZIndex           = 12
+    Sub.Parent           = Btn
 
-    -- Dot status
-    local BDot = Instance.new("Frame")
-    BDot.Size              = UDim2.new(0, 8, 0, 8)
-    BDot.Position          = UDim2.new(1, -18, 0.5, -4)
-    BDot.BackgroundColor3  = Color3.fromRGB(40, 60, 75)
-    BDot.BorderSizePixel   = 0
-    BDot.Parent            = Btn
+    local Dot = Instance.new("Frame")
+    Dot.Size             = UDim2.new(0, 7, 0, 7)
+    Dot.Position         = UDim2.new(1, -14, 0.5, -3)
+    Dot.BackgroundColor3 = Color3.fromRGB(30, 50, 65)
+    Dot.BorderSizePixel  = 0
+    Dot.ZIndex           = 12
+    Dot.Parent           = Btn
 
-    local BDotCorner = Instance.new("UICorner")
-    BDotCorner.CornerRadius = UDim.new(1, 0)
-    BDotCorner.Parent       = BDot
+    local DC = Instance.new("UICorner")
+    DC.CornerRadius = UDim.new(1, 0); DC.Parent = Dot
 
-    return Btn, BDot, BLeft, BLabel
+    return Btn, Dot, Lbl
 end
 
--- Créer les 3 boutons
-local BtnLock,  DotLock,  LeftLock,  LblLock  = makeButton("🔒", "Lock Joueur",  "CAM FOCUS MODE",    CFG.LOCK_COLOR, 36)
-local BtnZone,  DotZone,  LeftZone,  LblZone  = makeButton("⭕", "Zone Circle",  "AUTO-LOCK TRIGGER", CFG.ZONE_COLOR, 92)
-local BtnBox,   DotBox,   LeftBox,   LblBox   = makeButton("🟩", "Bounding Box", "PLAYER HITBOX",     CFG.BOX_COLOR,  148)
+local BLock, DLock, LLock = makeBtn("🔒", "Lock Joueur",  "CAM FOCUS",         CFG.LOCK_COLOR, 6)
+local BZone, DZone, LZone = makeBtn("⭕", "Zone Circle",  "AUTO-LOCK",         CFG.ZONE_COLOR, 58)
+local BBox,  DBox,  LBox  = makeBtn("🟩", "Bounding Box", "HITBOX",            CFG.BOX_COLOR,  110)
 
--- Label target
-local TargetLabel = Instance.new("TextLabel")
-TargetLabel.Size              = UDim2.new(1, -16, 0, 18)
-TargetLabel.Position          = UDim2.new(0, 8, 1, -22)
-TargetLabel.BackgroundTransparency = 1
-TargetLabel.Text              = "TARGET: --"
-TargetLabel.TextColor3        = CFG.ACCENT
-TargetLabel.TextSize          = 10
-TargetLabel.Font              = Enum.Font.Code
-TargetLabel.TextXAlignment    = Enum.TextXAlignment.Left
-TargetLabel.Parent            = Panel
+-- Target label
+local TgtLbl = Instance.new("TextLabel")
+TgtLbl.Size              = UDim2.new(1, -14, 0, 16)
+TgtLbl.Position          = UDim2.new(0, 7, 1, -20)
+TgtLbl.BackgroundTransparency = 1
+TgtLbl.Text              = "TARGET: --"
+TgtLbl.TextColor3        = Color3.fromRGB(0, 212, 255)
+TgtLbl.TextSize          = 10
+TgtLbl.Font              = Enum.Font.Code
+TgtLbl.TextXAlignment    = Enum.TextXAlignment.Left
+TgtLbl.ZIndex            = 11
+TgtLbl.Parent            = Body
 
 -- ============================================================
--- FONCTIONS VISUELLES BOUTON
+-- MINIMIZE LOGIC
 -- ============================================================
-local function setActive(dot, leftBar, lbl, active, color)
-    if active then
-        dot.BackgroundColor3  = color
-        leftBar.BackgroundColor3 = color
-        lbl.TextColor3        = color
+local function setMinimized(mini)
+    State.minimized = mini
+    if mini then
+        -- Réduire : juste le header visible
+        Panel:TweenSize(
+            UDim2.new(0, PANEL_W, 0, HEADER_H),
+            Enum.EasingDirection.Out, Enum.EasingStyle.Quart, 0.25, true
+        )
+        Body.Visible  = false
+        MinBtn.Text   = "+"
     else
-        dot.BackgroundColor3  = Color3.fromRGB(40, 60, 75)
-        leftBar.BackgroundColor3 = color
-        lbl.TextColor3        = Color3.fromRGB(200, 220, 235)
+        Panel:TweenSize(
+            UDim2.new(0, PANEL_W, 0, PANEL_H),
+            Enum.EasingDirection.Out, Enum.EasingStyle.Quart, 0.25, true
+        )
+        Body.Visible  = true
+        MinBtn.Text   = "−"
     end
 end
 
--- ============================================================
--- BILLBOARD (Bounding Box visuelle au-dessus du joueur)
--- ============================================================
-local function createBillboard(player)
-    if billboards[player.Name] then
-        billboards[player.Name]:Destroy()
-    end
+MinBtn.MouseButton1Click:Connect(function()
+    setMinimized(not State.minimized)
+end)
 
-    local head = getHeadPart(player)
+-- ============================================================
+-- TOGGLE VISUEL
+-- ============================================================
+local function setActive(dot, lbl, on, color)
+    dot.BackgroundColor3 = on and color or Color3.fromRGB(30, 50, 65)
+    lbl.TextColor3       = on and color or Color3.fromRGB(200, 220, 235)
+end
+
+-- ============================================================
+-- BOUNDING BOX (BillboardGui)
+-- ============================================================
+local function makeBillboard(p)
+    if billboards[p.Name] then billboards[p.Name]:Destroy() end
+    local head = getHead(p)
     if not head then return end
 
     local bb = Instance.new("BillboardGui")
-    bb.Name            = "CamTrackBox_" .. player.Name
-    bb.Adornee         = head
-    bb.Size            = UDim2.new(0, 70, 0, 100)
-    bb.StudsOffset     = Vector3.new(0, 2, 0)
-    bb.AlwaysOnTop     = true
-    bb.ResetOnSpawn    = false
-    bb.Parent          = head
+    bb.Adornee      = head
+    bb.Size         = UDim2.new(0, 68, 0, 95)
+    bb.StudsOffset  = Vector3.new(0, 2.2, 0)
+    bb.AlwaysOnTop  = true
+    bb.ResetOnSpawn = false
+    bb.Parent       = head
 
-    -- Cadre extérieur (coin style)
-    local Frame = Instance.new("Frame")
-    Frame.Size             = UDim2.new(1, 0, 1, 0)
-    Frame.BackgroundTransparency = 1
-    Frame.BorderSizePixel  = 0
-    Frame.Parent           = bb
-
-    -- On dessine 4 coins avec des frames
-    local corners = {
-        {UDim2.new(0,0,0,0),   UDim2.new(0,14,0,2)},  -- top-left H
-        {UDim2.new(0,0,0,0),   UDim2.new(0,2,0,14)},  -- top-left V
-        {UDim2.new(1,-14,0,0), UDim2.new(0,14,0,2)},  -- top-right H
-        {UDim2.new(1,-2,0,0),  UDim2.new(0,2,0,14)},  -- top-right V
-        {UDim2.new(0,0,1,-2),  UDim2.new(0,14,0,2)},  -- bot-left H
-        {UDim2.new(0,0,1,-14), UDim2.new(0,2,0,14)},  -- bot-left V
-        {UDim2.new(1,-14,1,-2),UDim2.new(0,14,0,2)},  -- bot-right H
-        {UDim2.new(1,-2,1,-14),UDim2.new(0,2,0,14)},  -- bot-right V
-    }
-    for _, c in ipairs(corners) do
-        local seg = Instance.new("Frame")
-        seg.Position           = c[1]
-        seg.Size               = c[2]
-        seg.BackgroundColor3   = CFG.BOX_COLOR
-        seg.BorderSizePixel    = 0
-        seg.Parent             = Frame
+    local function corner(pos, size)
+        local f = Instance.new("Frame")
+        f.Position         = pos
+        f.Size             = size
+        f.BackgroundColor3 = CFG.BOX_COLOR
+        f.BorderSizePixel  = 0
+        f.Parent           = bb
     end
+    local s = 10
+    -- TL
+    corner(UDim2.new(0,0,0,0),    UDim2.new(0,s,0,2))
+    corner(UDim2.new(0,0,0,0),    UDim2.new(0,2,0,s))
+    -- TR
+    corner(UDim2.new(1,-s,0,0),   UDim2.new(0,s,0,2))
+    corner(UDim2.new(1,-2,0,0),   UDim2.new(0,2,0,s))
+    -- BL
+    corner(UDim2.new(0,0,1,-2),   UDim2.new(0,s,0,2))
+    corner(UDim2.new(0,0,1,-s),   UDim2.new(0,2,0,s))
+    -- BR
+    corner(UDim2.new(1,-s,1,-2),  UDim2.new(0,s,0,2))
+    corner(UDim2.new(1,-2,1,-s),  UDim2.new(0,2,0,s))
 
-    -- Nom du joueur
-    local NameTag = Instance.new("TextLabel")
-    NameTag.Size              = UDim2.new(1, 0, 0, 16)
-    NameTag.Position          = UDim2.new(0, 0, 0, -18)
-    NameTag.BackgroundTransparency = 1
-    NameTag.Text              = player.Name
-    NameTag.TextColor3        = CFG.BOX_COLOR
-    NameTag.TextSize          = 11
-    NameTag.Font              = Enum.Font.Code
-    NameTag.Parent            = bb
+    local name = Instance.new("TextLabel")
+    name.Size              = UDim2.new(1,0,0,14)
+    name.Position          = UDim2.new(0,0,0,-16)
+    name.BackgroundTransparency = 1
+    name.Text              = p.Name
+    name.TextColor3        = CFG.BOX_COLOR
+    name.TextSize          = 10
+    name.Font              = Enum.Font.Code
+    name.Parent            = bb
 
-    billboards[player.Name] = bb
+    billboards[p.Name] = bb
 end
 
-local function removeBillboard(player)
-    if billboards[player.Name] then
-        billboards[player.Name]:Destroy()
-        billboards[player.Name] = nil
-    end
-end
-
-local function refreshBillboards()
-    -- Supprimer tous
-    for name, bb in pairs(billboards) do
-        if bb and bb.Parent then bb:Destroy() end
-        billboards[name] = nil
-    end
+local function refreshBoxes()
+    for _, v in pairs(billboards) do if v and v.Parent then v:Destroy() end end
+    billboards = {}; _G.CamTrackBBs = billboards
     if not State.boxMode then return end
-    -- Recréer pour tous les joueurs vivants
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and isAlive(p) then
-            createBillboard(p)
-        end
+        if p ~= LocalPlayer and alive(p) then makeBillboard(p) end
     end
 end
 
 -- ============================================================
--- ZONE : cercle fixe en world space (devant la cam)
+-- ZONE PART (world, au sol sous LocalPlayer)
 -- ============================================================
 local ZonePart = nil
 
-local function createZonePart()
+local function createZone()
     if ZonePart then ZonePart:Destroy() end
     ZonePart = Instance.new("Part")
-    ZonePart.Name         = "CamTrackZone"
     ZonePart.Shape        = Enum.PartType.Cylinder
-    ZonePart.Size         = Vector3.new(1, CFG.ZONE_RADIUS * 2, CFG.ZONE_RADIUS * 2)
-    ZonePart.CFrame       = CFrame.new(0, -500, 0) -- caché par défaut
+    ZonePart.Size         = Vector3.new(0.5, CFG.ZONE_RADIUS*2, CFG.ZONE_RADIUS*2)
     ZonePart.Anchored     = true
     ZonePart.CanCollide   = false
     ZonePart.CanTouch     = false
     ZonePart.Material     = Enum.Material.Neon
     ZonePart.Color        = CFG.ZONE_COLOR
-    ZonePart.Transparency = 0.75
+    ZonePart.Transparency = 0.85
     ZonePart.CastShadow   = false
     ZonePart.Parent       = workspace
-
-    -- Sélection ring
-    local sel = Instance.new("SelectionSphere")
-    sel.Color3     = CFG.ZONE_COLOR
-    sel.SurfaceTransparency = 0.6
-    sel.SurfaceColor3 = CFG.ZONE_COLOR
-    sel.Adornee    = ZonePart
-    sel.Parent     = ZonePart
+    _G.CamTrackZone = ZonePart
 end
 
 local function destroyZone()
-    if ZonePart then
-        ZonePart:Destroy()
-        ZonePart = nil
-    end
+    if ZonePart then ZonePart:Destroy(); ZonePart = nil end
+    _G.CamTrackZone = nil
 end
 
--- Positionne la zone au sol devant le LocalPlayer
-local function updateZonePosition()
+local function updateZonePos()
     if not ZonePart then return end
-    local root = getRootPart(LocalPlayer)
-    if not root then return end
-    -- Place la zone à la position du joueur local au sol
-    local pos = root.Position
-    ZonePart.CFrame = CFrame.new(pos.X, pos.Y - root.Size.Y / 2, pos.Z)
-                    * CFrame.Angles(0, 0, math.pi / 2)
+    local r = getRoot(LocalPlayer)
+    if not r then return end
+    ZonePart.CFrame = CFrame.new(r.Position.X, r.Position.Y - 3, r.Position.Z)
+                    * CFrame.Angles(0, 0, math.pi/2)
 end
 
 -- ============================================================
--- LOGIQUE TOGGLE
+-- TOGGLE BOUTONS
 -- ============================================================
-BtnLock.MouseButton1Click:Connect(function()
+BLock.MouseButton1Click:Connect(function()
     State.lockMode = not State.lockMode
-    setActive(DotLock, LeftLock, LblLock, State.lockMode, CFG.LOCK_COLOR)
+    setActive(DLock, LLock, State.lockMode, CFG.LOCK_COLOR)
 
     if State.lockMode then
-        -- Chercher le joueur le plus proche
-        local myRoot = getRootPart(LocalPlayer)
-        local closest, dist = nil, math.huge
+        local myR = getRoot(LocalPlayer)
+        local best, bd = nil, math.huge
         for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LocalPlayer and isAlive(p) then
-                local r = getRootPart(p)
+            if p ~= LocalPlayer and alive(p) then
+                local r = getRoot(p)
                 if r then
-                    local d = (r.Position - (myRoot and myRoot.Position or Vector3.new())).Magnitude
-                    if d < dist then dist = d; closest = p end
+                    local d = (r.Position - (myR and myR.Position or Vector3.zero)).Magnitude
+                    if d < bd then bd = d; best = p end
                 end
             end
         end
-        State.target = closest
-        if closest then
-            TargetLabel.Text = "TARGET: " .. closest.Name
-        else
-            TargetLabel.Text = "TARGET: aucun joueur proche"
-        end
+        State.target = best
+        TgtLbl.Text  = best and ("LOCKED: "..best.Name) or "LOCK: pas de cible"
         Camera.CameraType = Enum.CameraType.Scriptable
     else
         State.target = nil
-        TargetLabel.Text = "TARGET: --"
-        Camera.CameraType = Enum.CameraType.Custom
+        TgtLbl.Text  = "TARGET: --"
+        if not State.zoneMode then Camera.CameraType = Enum.CameraType.Custom end
     end
 end)
 
-BtnZone.MouseButton1Click:Connect(function()
+BZone.MouseButton1Click:Connect(function()
     State.zoneMode = not State.zoneMode
-    setActive(DotZone, LeftZone, LblZone, State.zoneMode, CFG.ZONE_COLOR)
+    setActive(DZone, LZone, State.zoneMode, CFG.ZONE_COLOR)
 
     if State.zoneMode then
-        createZonePart()
-        updateZonePosition()
+        createZone()
+        updateZonePos()
+        CircleFrame.Visible = true
+        updateCircleSize()
+        -- couleur active du stroke
+        RingStroke.Color = CFG.ZONE_COLOR
+        RingStroke.Transparency = 0.1
     else
         destroyZone()
-        State.zoneTarget = nil
-        if not State.lockMode then
-            Camera.CameraType = Enum.CameraType.Custom
-        end
+        CircleFrame.Visible = false
+        State.zoneTgt = nil
+        if not State.lockMode then Camera.CameraType = Enum.CameraType.Custom end
+        TgtLbl.Text = "TARGET: --"
     end
 end)
 
-BtnBox.MouseButton1Click:Connect(function()
+BBox.MouseButton1Click:Connect(function()
     State.boxMode = not State.boxMode
-    setActive(DotBox, LeftBox, LblBox, State.boxMode, CFG.BOX_COLOR)
-    refreshBillboards()
+    setActive(DBox, LBox, State.boxMode, CFG.BOX_COLOR)
+    refreshBoxes()
 end)
 
--- ============================================================
--- GESTION des spawns joueurs (pour les bounding boxes)
--- ============================================================
-Players.PlayerAdded:Connect(function(p)
-    p.CharacterAdded:Connect(function()
-        task.wait(1)
-        if State.boxMode and isAlive(p) then
-            createBillboard(p)
-        end
-    end)
-end)
-
+-- Spawn des joueurs → recréer box
 for _, p in ipairs(Players:GetPlayers()) do
     if p ~= LocalPlayer then
         p.CharacterAdded:Connect(function()
             task.wait(1)
-            if State.boxMode and isAlive(p) then
-                createBillboard(p)
-            end
+            if State.boxMode and alive(p) then makeBillboard(p) end
         end)
     end
 end
+Players.PlayerAdded:Connect(function(p)
+    p.CharacterAdded:Connect(function()
+        task.wait(1)
+        if State.boxMode and alive(p) then makeBillboard(p) end
+    end)
+end)
 
 -- ============================================================
--- BOUCLE PRINCIPALE (RenderStepped)
+-- ANIMATION cercle (pulse quand joueur détecté)
 -- ============================================================
-local prevCamCF = Camera.CFrame
+local zoneFlash = 0
 
-_G.CamTrackConnection = RunService.RenderStepped:Connect(function(dt)
+-- ============================================================
+-- BOUCLE PRINCIPALE
+-- ============================================================
+_G.CamTrackConn = RunService.RenderStepped:Connect(function(dt)
 
-    -- === ZONE MODE ===
+    -- Resize cercle si viewport change
+    updateCircleSize()
+
+    -- ZONE
     if State.zoneMode and ZonePart then
-        updateZonePosition()
+        updateZonePos()
 
-        -- Vérifier si un joueur entre dans la zone
-        local zonePos = ZonePart.Position
-        State.zoneTarget = nil
-
+        -- Détection joueur dans zone
+        local zp = ZonePart.Position
+        State.zoneTgt = nil
         for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LocalPlayer and isAlive(p) then
-                local r = getRootPart(p)
+            if p ~= LocalPlayer and alive(p) then
+                local r = getRoot(p)
                 if r then
-                    local dist = (Vector3.new(r.Position.X, zonePos.Y, r.Position.Z) - zonePos).Magnitude
-                    if dist <= CFG.ZONE_RADIUS then
-                        State.zoneTarget = p
+                    local flat = Vector3.new(r.Position.X, zp.Y, r.Position.Z)
+                    if (flat - zp).Magnitude <= CFG.ZONE_RADIUS then
+                        State.zoneTgt = p
                         break
                     end
                 end
             end
         end
 
-        -- Lock cam sur le joueur dans la zone
-        if State.zoneTarget and not State.lockMode then
-            local r = getRootPart(State.zoneTarget)
+        -- Feedback visuel cercle
+        if State.zoneTgt then
+            zoneFlash = (zoneFlash + dt * 6) % (math.pi * 2)
+            local alpha = 0.3 + math.sin(zoneFlash) * 0.3
+            RingStroke.Color        = Color3.fromRGB(255, 80, 0)
+            RingStroke.Transparency = alpha
+            CenterDot.BackgroundColor3 = Color3.fromRGB(255, 80, 0)
+        else
+            RingStroke.Color        = CFG.ZONE_COLOR
+            RingStroke.Transparency = 0.1
+            CenterDot.BackgroundColor3 = CFG.ZONE_COLOR
+        end
+
+        -- Lock cam sur joueur dans zone (si pas lockMode)
+        if State.zoneTgt and not State.lockMode then
+            local r = getRoot(State.zoneTgt)
             if r then
-                local targetCF = CFrame.new(
-                    r.Position + Vector3.new(0, CFG.CAM_HEIGHT, 0) - Camera.CFrame.LookVector * CFG.CAM_DISTANCE,
-                    r.Position + Vector3.new(0, 2, 0)
-                )
+                local look   = r.Position + Vector3.new(0, 2, 0)
+                local back   = (Camera.CFrame.Position - look).Unit
+                local camPos = look + back * CFG.CAM_DIST + Vector3.new(0, CFG.CAM_HEIGHT, 0)
                 Camera.CameraType = Enum.CameraType.Scriptable
-                Camera.CFrame = Camera.CFrame:Lerp(targetCF, CFG.CAM_SMOOTH)
-                TargetLabel.Text = "ZONE: " .. State.zoneTarget.Name
+                Camera.CFrame     = Camera.CFrame:Lerp(CFrame.new(camPos, look), CFG.CAM_SMOOTH)
+                TgtLbl.Text       = "ZONE: " .. State.zoneTgt.Name
             end
         elseif not State.lockMode then
             Camera.CameraType = Enum.CameraType.Custom
-            TargetLabel.Text = "TARGET: --"
+            TgtLbl.Text       = "TARGET: --"
         end
     end
 
-    -- === LOCK MODE ===
+    -- LOCK MODE
     if State.lockMode then
-        -- Vérifier que la cible est toujours valide
-        if State.target and not isAlive(State.target) then
-            -- Chercher un autre joueur
+        if State.target and not alive(State.target) then
             State.target = nil
             for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and isAlive(p) then
-                    State.target = p
-                    break
-                end
+                if p ~= LocalPlayer and alive(p) then State.target = p; break end
             end
         end
-
         if State.target then
-            local r = getRootPart(State.target)
+            local r = getRoot(State.target)
             if r then
-                local targetPos  = r.Position + Vector3.new(0, CFG.CAM_HEIGHT, 0)
-                local lookTarget = r.Position + Vector3.new(0, 2, 0)
-
-                -- Position caméra derrière le joueur
-                local back = (Camera.CFrame.Position - lookTarget).Unit
-                local camPos = lookTarget + back * CFG.CAM_DISTANCE + Vector3.new(0, CFG.CAM_HEIGHT, 0)
-
-                local targetCF = CFrame.new(camPos, lookTarget)
-                Camera.CFrame  = Camera.CFrame:Lerp(targetCF, CFG.CAM_SMOOTH)
-                Camera.CameraType = Enum.CameraType.Scriptable
-                TargetLabel.Text = "LOCKED: " .. State.target.Name
+                local look   = r.Position + Vector3.new(0, 2, 0)
+                local back   = (Camera.CFrame.Position - look).Unit
+                local camPos = look + back * CFG.CAM_DIST + Vector3.new(0, CFG.CAM_HEIGHT, 0)
+                Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(camPos, look), CFG.CAM_SMOOTH)
+                TgtLbl.Text   = "LOCKED: " .. State.target.Name
             end
         else
-            TargetLabel.Text = "LOCK: aucune cible"
+            TgtLbl.Text = "LOCK: aucune cible"
         end
     end
 
 end)
 
 -- ============================================================
--- NETTOYAGE AUTOMATIQUE si le script est stoppé
+-- Nettoyage si GUI détruite
 -- ============================================================
-ScreenGui.AncestryChanged:Connect(function(_, parent)
-    if not parent then
-        if _G.CamTrackConnection then
-            _G.CamTrackConnection:Disconnect()
-        end
+Gui.AncestryChanged:Connect(function(_, p)
+    if not p then
+        if _G.CamTrackConn then _G.CamTrackConn:Disconnect() end
         destroyZone()
-        for _, bb in pairs(billboards) do
-            if bb and bb.Parent then bb:Destroy() end
-        end
+        for _, v in pairs(billboards) do if v and v.Parent then v:Destroy() end end
         Camera.CameraType = Enum.CameraType.Custom
     end
 end)
 
--- ============================================================
-print("[CamTrack Pro] ✅ Script chargé avec succès!")
-print("[CamTrack Pro] 🔒 Lock Joueur  | ⭕ Zone Circle  | 🟩 Bounding Box")
--- ============================================================
+print("[CamTrack Pro v2] ✅ Chargé!")
